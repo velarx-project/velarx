@@ -399,7 +399,7 @@ fn filter_match(filters: &Filters, p: &PodRecord) -> bool {
             "name" => values.iter().any(|v| regex_matches(v, &p.name)),
             "id" => values.iter().any(|v| id_matches(&p.id, v)),
             "status" => values.iter().any(|v| v.eq_ignore_ascii_case(status)),
-            "label" => values.iter().any(|v| label_matches(&p.spec.labels, v)),
+            "label" => values.iter().all(|v| label_matches(&p.spec.labels, v)),
             "label!" => !values.iter().any(|v| label_matches(&p.spec.labels, v)),
             "until" => values
                 .iter()
@@ -1148,6 +1148,7 @@ mod tests {
             (r#"{"status":["degraded"]}"#, true),
             (r#"{"status":["running"]}"#, false),
             (r#"{"label":["app=web"]}"#, true),
+            (r#"{"label":["app=web","tier=db"]}"#, false),
             (r#"{"label!":["app"]}"#, false),
             (r#"{"ctr-status":["stopped"]}"#, true),
             (r#"{"ctr-number":["2"]}"#, true),
