@@ -80,15 +80,11 @@ fn member_ids(p: &Pod) -> impl Iterator<Item = &String> {
     p.infra_container_id.iter().chain(p.container_ids.iter())
 }
 
-/// Whether the pod `id` named `name` is the one `want` (the `pod` filter of
-/// the container list) names: a prefix of its ID, or its name.
-pub(super) fn pod_selected(id: &str, name: &str, want: &str) -> bool {
-    id.starts_with(want) || name == want
-}
-
-/// The members of the pods one of `wanted` selects (see [`pod_selected`]),
-/// as `list_observed_in` gives them: one that cannot be read is there, with
-/// no state.
+/// The members of the pods `wanted` (the values of the `pod` filter of the
+/// container list) names, each as `pod inspect` finds one (a name before a
+/// prefix of one ID); a value no pod has selects none.  As
+/// `list_observed_in` gives them: one that cannot be read is there, with no
+/// state.
 pub(super) async fn members_selected(
     state: &AppState,
     wanted: &[String],
@@ -99,10 +95,16 @@ pub(super) async fn members_selected(
         Option<velarx_runtime::container::ContainerStatus>,
     )>,
 > {
-    let pods = state.pod_service.list().await.map_err(pod_error)?;
+    if wanted.iter().any(String::is_empty) {
+        return Err(ApiError::internal("name or ID cannot be empty"));
+    }
+    let pods = state
+        .pod_service
+        .find_all(wanted)
+        .await
+        .map_err(pod_error)?;
     let ids: HashSet<&str> = pods
         .iter()
-        .filter(|p| wanted.iter().any(|w| pod_selected(&p.id, &p.name, w)))
         .flat_map(member_ids)
         .map(String::as_str)
         .collect();

@@ -403,10 +403,8 @@ fn filter_match(filters: &Filters, info: &Info, bounds: &Bounds) -> bool {
                         || info.image_id().starts_with(want.as_str())
                         || info.image_names.iter().any(|n| n.contains(want.as_str()))
                 }
-                "pod" => info
-                    .pod
-                    .as_ref()
-                    .is_some_and(|p| super::pods::pod_selected(&p.id, &p.name, want)),
+                // (`list_of` lists only the members of the pods selected)
+                "pod" => true,
                 "exited" => {
                     info.status.state == RunState::Exited
                         && want
@@ -2569,10 +2567,11 @@ mod tests {
         assert_eq!(state.db.list_containers(true).await.unwrap().len(), 2);
     }
 
-    /// The `pod` filter lists the members of every pod it names, by a prefix
-    /// of the ID or by the name (both when the name of one is a prefix of the
-    /// ID of the other); a pod that is not there lists none, and a member
-    /// that cannot be read fails the list.
+    /// The `pod` filter lists the members of every pod it names, by the name
+    /// or by a prefix of one ID (the name first: the pod of that name alone
+    /// when its name starts the ID of another); a pod that is not there lists
+    /// none; an empty value, a prefix of several IDs and a member that cannot
+    /// be read fail the list.
     #[tokio::test]
     async fn the_pod_filter_lists_the_members_of_every_pod_it_names() {
         use crate::api::podman::test_store;
@@ -2610,12 +2609,26 @@ mod tests {
                 ids
             }
         };
-        assert_eq!(listed(&["dead"]).await, ["c1", "c2"]);
+        assert_eq!(listed(&["dead"]).await, ["c2"]);
+        assert_eq!(listed(&["dead0"]).await, ["c1"]);
         assert_eq!(listed(&["web"]).await, ["c1"]);
         assert_eq!(listed(&["beef02"]).await, ["c2"]);
         assert_eq!(listed(&["web", "beef"]).await, ["c1", "c2"]);
-        assert_eq!(listed(&[""]).await, ["c1", "c2"]);
+        assert_eq!(
+            listed(&["gone", "web", "dead", "beef02"]).await,
+            ["c1", "c2"]
+        );
         assert!(listed(&["gone"]).await.is_empty());
+        test_store::pod(&state, "dea903", "other", &["c3"]);
+        for (value, words) in [
+            ("", "name or ID cannot be empty"),
+            ("de", "more than one result for pod ID de"),
+        ] {
+            let Err(e) = list_of(&state, query(&["web", value])).await else {
+                panic!("the value {value:?} must fail the list");
+            };
+            assert!(e.message.contains(words), "{}", e.message);
+        }
         test_store::alter(
             &state,
             "INSERT INTO network_containers (container_id, spec) VALUES ('c2', 'not json')",

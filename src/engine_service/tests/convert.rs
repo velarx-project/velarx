@@ -64,3 +64,15 @@ fn filters_are_bounded() {
     .unwrap();
     assert_eq!(ok.get("label"), ["a".to_string()]);
 }
+
+#[test]
+fn a_filter_given_twice_is_refused() {
+    // (the first would be the only one some of the calls read)
+    let pod = |values: &[&str]| Filter {
+        key: "pod".into(),
+        values: values.iter().map(|v| v.to_string()).collect(),
+    };
+    let e = filters_of(vec![pod(&[]), pod(&["web"])]).unwrap_err();
+    assert!(matches!(e, EngineError::InvalidArgument { .. }), "{e:?}");
+    assert!(e.message().contains("pod"), "{e:?}");
+}

@@ -201,19 +201,19 @@ fn invalid(m: String) -> PodError {
 
 /// The pod of `pods` named `key`, else the one whose ID starts with it
 /// (podman's: a prefix of one ID, as `pod ps` shows it).
-fn find_pod(pods: Vec<Pod>, key: &str) -> PodResult<Pod> {
+fn find_pod(pods: &[Pod], key: &str) -> PodResult<Pod> {
     if let Some(pod) = pods.iter().find(|p| p.name == key) {
         return Ok(pod.clone());
     }
     if velarx_types::digest::is_hex_id(key) {
-        let mut found = pods.into_iter().filter(|p| p.id.starts_with(key));
+        let mut found = pods.iter().filter(|p| p.id.starts_with(key));
         if let Some(pod) = found.next() {
             if found.next().is_some() {
                 return Err(PodError::InvalidConfig(format!(
                     "more than one result for pod ID {key}"
                 )));
             }
-            return Ok(pod);
+            return Ok(pod.clone());
         }
     }
     Err(PodError::NotFound(key.to_string()))
@@ -297,7 +297,7 @@ fn member_cgroups(
 /// command, before it has services.
 pub fn stored_pod_cgroups(dir: &Path, id_or_name: &str) -> Option<CgroupsMode> {
     // (found as the pod service finds it: a name, else a prefix of one ID)
-    find_pod(PodStore::read_all(dir).ok()?, id_or_name)
+    find_pod(&PodStore::read_all(dir).ok()?, id_or_name)
         .ok()
         .map(|p| p.spec.cgroups)
 }
@@ -1096,7 +1096,29 @@ impl PodService {
         if let Ok(pod) = self.get_pod_by_id(id_or_name).await {
             return Ok(pod);
         }
-        find_pod(self.list().await?, id_or_name)
+        find_pod(&self.list().await?, id_or_name)
+    }
+
+    /// The pods `keys` name, each as [`Self::get`] finds one, from one
+    /// listing of the store at most; a key no pod has gives none.
+    pub async fn find_all(&self, keys: &[String]) -> PodResult<Vec<Pod>> {
+        let mut found = Vec::new();
+        let mut listed = None;
+        for key in keys {
+            if let Ok(pod) = self.get_pod_by_id(key).await {
+                found.push(pod);
+                continue;
+            }
+            if listed.is_none() {
+                listed = Some(self.list().await?);
+            }
+            match find_pod(listed.as_deref().unwrap_or_default(), key) {
+                Ok(pod) => found.push(pod),
+                Err(PodError::NotFound(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(found)
     }
 
     async fn get_pod_by_id(&self, id: &str) -> PodResult<Pod> {
@@ -2062,18 +2084,18 @@ mod tests {
                 stored("ff00", "two"),
             ]
         };
-        assert_eq!(find_pod(pods(), "two").unwrap().id, "ff00");
+        assert_eq!(find_pod(&pods(), "two").unwrap().id, "ff00");
         // (a name wins over a prefix)
-        assert_eq!(find_pod(pods(), "abc").unwrap().id, "abd456");
-        assert_eq!(find_pod(pods(), "abc1").unwrap().name, "one");
-        assert_eq!(find_pod(pods(), "ff").unwrap().name, "two");
+        assert_eq!(find_pod(&pods(), "abc").unwrap().id, "abd456");
+        assert_eq!(find_pod(&pods(), "abc1").unwrap().name, "one");
+        assert_eq!(find_pod(&pods(), "ff").unwrap().name, "two");
         assert!(matches!(
-            find_pod(pods(), "ab"),
+            find_pod(&pods(), "ab"),
             Err(PodError::InvalidConfig(m)) if m.contains("more than one")
         ));
         for missing in ["", "abe", "../ff00", "zz"] {
             assert!(
-                matches!(find_pod(pods(), missing), Err(PodError::NotFound(_))),
+                matches!(find_pod(&pods(), missing), Err(PodError::NotFound(_))),
                 "{missing}"
             );
         }

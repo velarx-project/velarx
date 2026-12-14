@@ -200,6 +200,16 @@ pub(super) fn filters_of(filters: Vec<Filter>) -> Result<Filters, EngineError> {
             "at most {MAX_FILTERS} filters in a call"
         )));
     }
+    // (a map of the keys: a call that reads one entry of a key would ignore
+    // the others)
+    for (i, f) in filters.iter().enumerate() {
+        if filters[..i].iter().any(|o| o.key == f.key) {
+            return Err(EngineError::invalid(format!(
+                "the filter {} is given twice",
+                f.key
+            )));
+        }
+    }
     Ok(Filters(
         filters.into_iter().map(|f| (f.key, f.values)).collect(),
     ))
