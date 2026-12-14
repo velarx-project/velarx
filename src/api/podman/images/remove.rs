@@ -580,8 +580,8 @@ pub(crate) async fn prune_build_cache_of(state: &Arc<AppState>) -> ApiResult<u64
 }
 
 /// Remove the unused images that `filters` (`key=value`) select, as
-/// `ImageService::prune`, and the manifest lists when it takes images that
-/// are not dangling: the id and the size of each.
+/// `ImageService::prune`, and the manifest lists they select too: the id and
+/// the size of each.
 pub(crate) async fn prune_of(
     state: &Arc<AppState>,
     all: bool,
@@ -610,17 +610,6 @@ pub(crate) async fn prune_of(
             e => e.into(),
         })?;
     let mut pruned = Vec::new();
-    // unused images include the manifest lists, as for libimage
-    if velarx_core::services::ImageService::prune_takes_named(all, filters)? {
-        for l in state.image_service.manifest_lists().await? {
-            let (id, _) = state.image_service.manifest_delete(&l.id).await?;
-            state
-                .podman
-                .events
-                .emit(Event::new(EventKind::Image, "remove", &id, ""));
-            pruned.push(PrunedImage { id, size: 0 });
-        }
-    }
     for (id, freed) in removed {
         let pid = known
             .remove(&id)

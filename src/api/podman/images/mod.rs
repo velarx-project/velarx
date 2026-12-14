@@ -993,6 +993,93 @@ mod tests {
         );
     }
 
+    /// A prune takes a manifest list only when its filters select it: a
+    /// list has a name and no labels.
+    #[tokio::test]
+    async fn a_prune_takes_the_manifest_lists_its_filters_select() {
+        use crate::api::podman::test_store;
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_store::state_in(dir.path()).await;
+        state
+            .image_service
+            .manifest_create(
+                "localhost/list",
+                &[],
+                &Default::default(),
+                &Default::default(),
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        for (all, filter, taken) in [
+            (false, None, 0),
+            (true, Some("label=keep"), 0),
+            (true, Some("until=24h"), 0),
+            (true, Some("dangling=true"), 0),
+            (false, Some("dangling=false"), 1),
+        ] {
+            let filters: Vec<String> = filter.iter().map(|f| f.to_string()).collect();
+            let pruned = prune_of(&state, all, &filters).await.unwrap();
+            assert_eq!(pruned.len(), taken, "all={all} {filter:?}");
+        }
+    }
+
+    /// A manifest list that lost its last name (a tag moved to another list)
+    /// is dangling, as an image with no name is.
+    #[tokio::test]
+    async fn a_list_with_no_name_is_dangling() {
+        use crate::api::podman::test_store;
+        for (all, filter, taken) in [
+            (false, None, "unnamed"),
+            (true, None, "both"),
+            (false, Some("dangling=true"), "unnamed"),
+            (true, Some("dangling=true"), "unnamed"),
+            (false, Some("dangling=false"), "named"),
+            (true, Some("dangling=false"), "named"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = test_store::state_in(dir.path()).await;
+            let mut ids = Vec::new();
+            for name in ["localhost/a", "localhost/b"] {
+                let id = state
+                    .image_service
+                    .manifest_create(
+                        name,
+                        &[],
+                        &Default::default(),
+                        &Default::default(),
+                        false,
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                ids.push(id);
+            }
+            // a's name goes to b: a has none
+            state
+                .image_service
+                .manifest_tag(&ids[1], "localhost/a")
+                .await
+                .unwrap();
+            let filters: Vec<String> = filter.iter().map(|f| f.to_string()).collect();
+            let mut pruned: Vec<String> = prune_of(&state, all, &filters)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|p| p.id)
+                .collect();
+            pruned.sort();
+            let mut want: Vec<String> = match taken {
+                "unnamed" => vec![ids[0].clone()],
+                "named" => vec![ids[1].clone()],
+                _ => ids.clone(),
+            };
+            want.sort();
+            assert_eq!(pruned, want, "all={all} {filter:?}");
+        }
+    }
+
     /// When the containers that use an image cannot be listed (one's
     /// configuration is not JSON: the query fails), `image rm` and the list
     /// fail: neither goes on as if no container used the image.

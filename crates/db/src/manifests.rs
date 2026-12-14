@@ -151,6 +151,21 @@ impl Database {
         Ok(())
     }
 
+    /// Remove the list `id` if it still has a name when `named`, or has none
+    /// when not: false when it does not (another request named or unnamed it
+    /// since it was read), or is gone.
+    pub async fn remove_manifest_list_if_named(&self, id: &str, named: bool) -> DbResult<bool> {
+        let id = id.to_string();
+        self.call(move |conn| {
+            Ok(conn.execute(
+                "DELETE FROM manifest_lists WHERE id = ?1
+                 AND EXISTS (SELECT 1 FROM manifest_list_names WHERE list_id = ?1) = ?2",
+                rusqlite::params![id, named],
+            )? > 0)
+        })
+        .await
+    }
+
     /// The list of this id, of the only id this prefix starts (at least
     /// three digits), or of this name.
     pub async fn find_manifest_list(

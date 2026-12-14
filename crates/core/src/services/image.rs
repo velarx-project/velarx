@@ -1204,19 +1204,12 @@ impl ImageService {
         self.remove_checked(reference, true, true, None).await
     }
 
-    /// [`Self::remove_unless_pinned`] of an image that is still dangling
-    /// when `dangling`, or still is not when not, as the transaction that
-    /// removes it sees it.  None: it is pinned, or it is the other.
-    async fn remove_if_dangling(&self, id: &str, dangling: bool) -> ImageResult<Option<u64>> {
-        self.remove_checked(id, true, true, Some(dangling)).await
-    }
-
     async fn remove_checked(
         &self,
         reference: &str,
         force: bool,
         unless_pinned: bool,
-        dangling: Option<bool>,
+        named: Option<bool>,
     ) -> ImageResult<Option<u64>> {
         let image = self.get(reference).await?;
         if let Some(store) = self.db.read_only_store_of(&image.id).await {
@@ -1275,8 +1268,8 @@ impl ImageService {
         }
         // (a removal that had the lock first may have removed it: then it
         // is not there, as for a removal that comes after)
-        let deleted = match dangling {
-            Some(want) => self.db.delete_image_if_dangling(&image.id, want).await,
+        let deleted = match named {
+            Some(named) => self.db.delete_image_if_named(&image.id, named).await,
             None => self.db.delete_image(&image.id).await.map(|()| true),
         }
         .map_err(|e| match e {
@@ -1499,12 +1492,14 @@ impl ImageService {
     /// `label!=KEY[=VALUE]`, `until=TIMESTAMP|DURATION` (created before),
     /// `dangling=BOOL` (only the dangling ones, or only the others, whatever
     /// `all` says).
+    /// Manifest lists go with them, by the same filters.
     /// Returns the id and the freed space ([`Self::remove`]) of each image
-    /// removed: a layer two of them had is counted for the one whose removal
-    /// released it, so the sum is what the prune freed.
+    /// removed (none for a list): a layer two of them had is counted for the
+    /// one whose removal released it, so the sum is what the prune freed.
     pub async fn prune(&self, all: bool, filters: &[String]) -> ImageResult<Vec<(String, u64)>> {
         let filters = PruneFilters::parse(filters)?;
         let mut deleted: Vec<(String, u64)> = Vec::new();
+        self.prune_lists(all, &filters, &mut deleted).await?;
         // An intermediate image of a build is dangling once the images built
         // on it are gone: pruned again until nothing is.
         loop {
@@ -1517,12 +1512,46 @@ impl ImageService {
         Ok(deleted)
     }
 
-    /// Whether such a prune takes images that are not dangling, and with
-    /// them the manifest lists, which have names.
-    pub fn prune_takes_named(all: bool, filters: &[String]) -> ImageResult<bool> {
-        Ok(PruneFilters::parse(filters)?
+    /// Remove the manifest lists such a prune takes: a list with no name is
+    /// dangling, as an image is, and it has no labels.  One that was named or
+    /// unnamed since it was read stays.
+    async fn prune_lists(
+        &self,
+        all: bool,
+        filters: &PruneFilters,
+        deleted: &mut Vec<(String, u64)>,
+    ) -> ImageResult<()> {
+        for list in self.manifest_lists().await? {
+            if self.prune_list(&list, all, filters).await? {
+                deleted.push((list.id, 0));
+            }
+        }
+        Ok(())
+    }
+
+    /// Remove the list as read, if the prune takes it and it still has (or
+    /// has not) the names it had then.
+    async fn prune_list(
+        &self,
+        list: &ManifestList,
+        all: bool,
+        filters: &PruneFilters,
+    ) -> ImageResult<bool> {
+        let named = !list.names.is_empty();
+        let takes = filters
             .dangling
-            .map_or(all, |dangling| !dangling))
+            .map_or(all || !named, |want| !named == want)
+            && filters.selects("", &list.created_at);
+        if takes
+            && self
+                .db
+                .remove_manifest_list_if_named(&list.id, named)
+                .await?
+        {
+            self.remove_artifacts(&list.id);
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     async fn prune_once(
@@ -1569,14 +1598,7 @@ impl ImageService {
                 .dangling
                 .map_or(all || dangling, |want| dangling == want)
             {
-                // (asked again in the transaction of the removal, when the
-                // selection depends on it)
-                let recheck = filters.dangling.or((!all).then_some(true));
-                let removed = match recheck {
-                    Some(want) => self.remove_if_dangling(&image.id, want).await,
-                    None => self.remove_unless_pinned(&image.id).await,
-                };
-                match removed {
+                match self.remove_selected(&image.id, named, all, filters).await {
                     Ok(Some(freed)) => deleted.push((image.id.clone(), freed)),
                     Ok(None) => debug!("Skipping image {}: pinned or changed", image.id),
                     Err(e) => warn!("The image {} was not removed: {e}", image.id),
@@ -1584,6 +1606,26 @@ impl ImageService {
             }
         }
         Ok(())
+    }
+
+    /// Remove an image a prune selected when it had a name (`named`) or had
+    /// none, unless a build pinned it.  When the selection depends on the
+    /// names (not `--all` alone), the transaction of the removal asks again:
+    /// a name given or taken since keeps the image.  An unnamed image that
+    /// other builds are made on is selected by `dangling=false`, and goes
+    /// when the images built on it do: the lineage is not asked again.
+    async fn remove_selected(
+        &self,
+        id: &str,
+        named: bool,
+        all: bool,
+        filters: &PruneFilters,
+    ) -> ImageResult<Option<u64>> {
+        if all && filters.dangling.is_none() {
+            self.remove_unless_pinned(id).await
+        } else {
+            self.remove_checked(id, true, true, Some(named)).await
+        }
     }
 }
 
@@ -1639,7 +1681,13 @@ impl PruneFilters {
     }
 
     fn select(&self, image: &ImageRecord) -> bool {
-        let config: serde_json::Value = serde_json::from_str(&image.config).unwrap_or_default();
+        self.selects(&image.config, &image.created_at)
+    }
+
+    /// Whether what has the image configuration `config` (empty: none) and
+    /// was made or pulled at `created_at` passes the label and age filters.
+    fn selects(&self, config: &str, created_at: &str) -> bool {
+        let config: serde_json::Value = serde_json::from_str(config).unwrap_or_default();
         if let Some(until) = self.until {
             // when the image was made (its configuration says), as podman
             // judges it, else when it was pulled
@@ -1652,7 +1700,7 @@ impl PruneFilters {
                 .get("created")
                 .and_then(|c| c.as_str())
                 .and_then(at)
-                .or_else(|| at(&image.created_at));
+                .or_else(|| at(created_at));
             if !created.is_some_and(|c| c < until) {
                 return false;
             }
@@ -1757,6 +1805,43 @@ mod tests {
         }
     }
 
+    /// A list another request named or unnamed after a prune read it stays.
+    #[tokio::test]
+    async fn a_prune_keeps_a_list_whose_names_changed_since_it_was_read() {
+        let (_tmp, svc) = service_with(&[], &[]).await;
+        let mut ids = Vec::new();
+        for name in ["localhost/a", "localhost/b"] {
+            let none = Default::default();
+            let id = svc
+                .manifest_create(name, &[], &AddOptions::default(), &none, false, None)
+                .await
+                .unwrap();
+            ids.push(id);
+        }
+        // a's name goes to b: a has none
+        svc.manifest_tag(&ids[1], "localhost/a").await.unwrap();
+        let db = &svc.db;
+        // a prune that read them before: a was named, b was not
+        let (all, filters) = (true, PruneFilters::default());
+        let mut read = svc.manifest_lists().await.unwrap();
+        read.sort_by_key(|l| l.id != ids[0]);
+        read[0].names = vec!["x".into()];
+        read[1].names.clear();
+        for list in &read {
+            assert!(!svc.prune_list(list, all, &filters).await.unwrap());
+        }
+        assert_eq!(svc.manifest_lists().await.unwrap().len(), 2);
+        assert!(db
+            .remove_manifest_list_if_named(&ids[0], false)
+            .await
+            .unwrap());
+        assert!(db
+            .remove_manifest_list_if_named(&ids[1], true)
+            .await
+            .unwrap());
+        assert!(svc.manifest_lists().await.unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn dangling_chooses_the_images_of_a_prune_whatever_all_says() {
         for (all, filter, removed) in [
@@ -1790,17 +1875,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_prune_removes_only_an_image_that_still_matches_its_selection() {
+    async fn a_prune_removes_only_an_image_whose_names_are_as_it_read_them() {
         let (_tmp, svc) = service_with(&[("localhost/a", "1")], &[]).await;
         let id = svc.list().await.unwrap()[0].id.clone();
-        // named since the prune read it as dangling
-        assert_eq!(svc.remove_if_dangling(&id, true).await.unwrap(), None);
+        let (all, dangling) = (false, PruneFilters::default());
+        // selected as dangling, named since it was read
+        assert_eq!(
+            svc.remove_selected(&id, false, all, &dangling)
+                .await
+                .unwrap(),
+            None
+        );
         svc.untag(&id, &[]).await.unwrap();
-        // unnamed since the prune read it as not dangling
-        assert_eq!(svc.remove_if_dangling(&id, false).await.unwrap(), None);
+        // selected by dangling=false, unnamed since it was read
+        let not = PruneFilters {
+            dangling: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(
+            svc.remove_selected(&id, true, all, &not).await.unwrap(),
+            None
+        );
         assert!(svc.get(&id).await.is_ok());
-        assert!(svc.remove_if_dangling(&id, true).await.unwrap().is_some());
-        assert!(svc.get(&id).await.is_err());
+        assert!(svc
+            .remove_selected(&id, false, all, &dangling)
+            .await
+            .unwrap()
+            .is_some());
+    }
+
+    /// dangling=false takes the unnamed parent of a named image too, whatever
+    /// the order: the image built on it goes first and the parent still goes.
+    #[tokio::test]
+    async fn dangling_false_takes_the_unnamed_parent_of_a_named_image() {
+        for all in [false, true] {
+            let (_tmp, svc) = service_with(&[("localhost/a", "1")], &[]).await;
+            let child = svc.list().await.unwrap()[0].id.clone();
+            let parent = ImageRecord {
+                id: "b".repeat(64),
+                manifest_digest: sha_of("other"),
+                ..record("2019-01-01T00:00:00Z", "{}")
+            };
+            svc.db.insert_image(&parent).await.unwrap();
+            svc.db
+                .build_cache_put(&parent.id, "k", &child)
+                .await
+                .unwrap();
+            let gone: Vec<String> = svc
+                .prune(all, &["dangling=false".to_string()])
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            assert_eq!(gone, [child, parent.id], "all={all}");
+        }
     }
 
     const MANIFEST: &str =
