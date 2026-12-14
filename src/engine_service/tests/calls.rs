@@ -531,6 +531,26 @@ async fn the_service_answers_a_frontend_over_a_socket() {
             .await
             .unwrap();
             assert!(matches!(listed, Err(EngineError::InvalidArgument { .. })), "{listed:?}");
+            // a filter that is not one of a prune, or has a value it cannot take, is
+            // refused, with no value too
+            for (key, values) in [
+                ("nonsense", vec![]),
+                ("nonsense", vec!["x".into()]),
+                ("dangling", vec!["x".into()]),
+                ("dangling", vec!["true".into(), "false".into()]),
+            ] {
+                let nonsense = Filter {
+                    key: key.into(),
+                    values,
+                };
+                let pruned = connect::records(
+                    conn.image_prune(true, vec![nonsense]).await.unwrap(),
+                    Some,
+                )
+                .await
+                .unwrap();
+                assert!(matches!(pruned, Err(EngineError::InvalidArgument { .. })), "{pruned:?}");
+            }
             let spec = PullSpec {
                 source: "not a reference!".into(),
                 ..Default::default()

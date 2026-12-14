@@ -570,9 +570,6 @@ pub(crate) async fn remove_many_of(
     })
 }
 
-/// Remove the unused images (all the unused ones with `all`, and the
-/// manifest lists, else the dangling ones) that `filters` (`key=value`)
-/// select: the id and the size of each.
 /// Remove the directories of RUN --mount=type=cache no step uses: the
 /// bytes they took.
 pub(crate) async fn prune_build_cache_of(state: &Arc<AppState>) -> ApiResult<u64> {
@@ -582,6 +579,9 @@ pub(crate) async fn prune_build_cache_of(state: &Arc<AppState>) -> ApiResult<u64
         .map_err(|e| ApiError::internal(e.to_string()))
 }
 
+/// Remove the unused images that `filters` (`key=value`) select, as
+/// `ImageService::prune`, and the manifest lists when it takes images that
+/// are not dangling: the id and the size of each.
 pub(crate) async fn prune_of(
     state: &Arc<AppState>,
     all: bool,
@@ -600,10 +600,18 @@ pub(crate) async fn prune_of(
     // (the size of each is what its removal freed, not what the image
     // weighed: podman reports the whole image, the layers other images
     // share and the containers hold included)
-    let removed = state.image_service.prune(all, filters).await?;
+    // (what the filters say that cannot be is the caller's: a bad request)
+    let removed = state
+        .image_service
+        .prune(all, filters)
+        .await
+        .map_err(|e| match e {
+            velarx_types::ImageError::Invalid(why) => ApiError::bad_request(why),
+            e => e.into(),
+        })?;
     let mut pruned = Vec::new();
     // unused images include the manifest lists, as for libimage
-    if all {
+    if velarx_core::services::ImageService::prune_takes_named(all, filters)? {
         for l in state.image_service.manifest_lists().await? {
             let (id, _) = state.image_service.manifest_delete(&l.id).await?;
             state

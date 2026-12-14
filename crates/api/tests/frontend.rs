@@ -2285,6 +2285,8 @@ async fn the_image_routes_are_typed_calls() {
                 json(&body),
                 serde_json::json!({"ImagesDeleted": [{"Deleted": "abc"}], "SpaceReclaimed": 7})
             );
+            let (st, _, _) = get(&app, "POST", "/libpod/images/prune?filters=%7B%22dangling%22%3A%5B%22false%22%5D%7D").await;
+            assert_eq!(st, 200);
             assert_eq!(
                 calls.lock().unwrap().clone(),
                 [
@@ -2296,6 +2298,7 @@ async fn the_image_routes_are_typed_calls() {
                     "image remove alpine false true true false false",
                     "image prune true []",
                     "image prune true [\"label=a\"]",
+                    "image prune false []",
                 ]
             );
             // a prune of thousands, one a reply

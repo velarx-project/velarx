@@ -3,7 +3,7 @@
 //! store uses, the prune of what is not in use, the check and the
 //! collection of the store, the login to a registry.
 
-use super::call::{check_prune_until, image_prune_filters, Filters};
+use super::call::{check_prune_until, filter_args, Filters};
 use super::convert;
 use super::error::{ApiError, ApiResult};
 use super::images::image_id;
@@ -1024,7 +1024,7 @@ async fn prune_unused(
         }
     }
 
-    let image_filters = image_prune_filters(filters)?;
+    let image_filters = filter_args(filters);
     // (what each removal freed: its record and the layers it released)
     for (id, freed) in state.image_service.prune(all, &image_filters).await? {
         let freed = i64::try_from(freed).unwrap_or(i64::MAX);

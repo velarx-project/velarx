@@ -77,12 +77,14 @@ pub(super) async fn prune(
     filters: Vec<Filter>,
 ) -> impl futures::Stream<Item = Result<zlink::Reply<ImagePruneListed>, EngineError>> + Unpin {
     let pruned = async {
-        let filters = filters_of(filters)?;
-        let filters: Vec<String> = filters
-            .0
+        // (before the values are flattened: a key with none is refused too)
+        if let Some(f) = filters
             .iter()
-            .flat_map(|(k, vs)| vs.iter().map(move |v| format!("{k}={v}")))
-            .collect();
+            .find(|f| !matches!(f.key.as_str(), "label" | "label!" | "until" | "dangling"))
+        {
+            return Err(EngineError::invalid(format!("invalid filter {:?}", f.key)));
+        }
+        let filters = podman::call::filter_args(&filters_of(filters)?);
         engine
             .api(ErrorKind::Image, |state| async move {
                 podman::images::prune_of(&state, all, &filters).await

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The images.
 
-use super::call::{image_prune_filters, Call};
+use super::call::{parse_bool, Call};
 use super::error::{ApiError, ApiResult, Kind};
 use super::reply;
 use super::{route, Route};
@@ -149,26 +149,25 @@ async fn remove(call: Call) -> ApiResult {
 
 /// `POST /images/prune`: libpod's report, Docker's.
 async fn prune(call: Call) -> ApiResult {
-    let filters = call.filters()?;
+    let mut filters = call.filters()?;
     let mut all = call
         .q_bool("all", false)
         .map_err(|e| e.with_status(axum::http::StatusCode::INTERNAL_SERVER_ERROR))?;
-    // Docker: dangling=false prunes the unused images too
-    if filters
-        .get("dangling")
-        .first()
-        .is_some_and(|d| d == "false")
-    {
-        all = true;
+    // podman's libpod route drops the dangling filter (`all` says what goes);
+    // Docker's dangling=false is the prune of all the unused images
+    let dangling = filters.get("dangling");
+    let docker_all = !call.libpod
+        && !dangling.is_empty()
+        && dangling.iter().all(|d| parse_bool(d) == Some(false));
+    all |= docker_all;
+    if call.libpod || docker_all {
+        filters.0.retain(|(k, _)| k != "dangling");
     }
     let build_cache = call.libpod
         && call
             .q_bool("buildcache", false)
             .map_err(|e| e.with_status(axum::http::StatusCode::INTERNAL_SERVER_ERROR))?;
-    let pruned = call
-        .engine
-        .image_prune(all, &image_prune_filters(&filters)?)
-        .await?;
+    let pruned = call.engine.image_prune(all, &filters).await?;
     // podman's --build-cache: the cache of the builds goes too (the
     // directories of RUN --mount=type=cache with it)
     if build_cache {

@@ -1049,6 +1049,26 @@ mod tests {
         assert!(state.db.get_image("img-a").await.is_ok());
     }
 
+    /// A prune that cannot read the names of an image fails: it does not
+    /// take the image for a named or an unnamed one.
+    #[tokio::test]
+    async fn a_failed_read_of_the_names_fails_the_prune() {
+        use crate::api::podman::test_store;
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_store::state_in(dir.path()).await;
+        test_store::image(&state, "img-a").await;
+        test_store::alter(&state, "ALTER TABLE image_tags RENAME TO gone");
+        let filters = ["dangling=false".to_string()];
+        let e = state
+            .image_service
+            .prune(false, &filters)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("no such table"), "{e}");
+        test_store::alter(&state, "ALTER TABLE gone RENAME TO image_tags");
+        assert!(state.db.get_image("img-a").await.is_ok());
+    }
+
     #[test]
     fn database_errors_say_what_failed() {
         let gone = ApiError::db("op", velarx_types::DbError::NotFound("x".into()));

@@ -134,6 +134,34 @@ impl Database {
             .map_err(|e| refusal(e, || format!("image {}", id)))
     }
 
+    /// [`Self::delete_image`] if the image is dangling when `dangling` (no
+    /// name, and no image was built on it), or is not when not, as the same
+    /// transaction sees it: false when it is the other (a name was given or
+    /// taken since it was read), and nothing is removed.
+    pub async fn delete_image_if_dangling(&self, id: &str, dangling: bool) -> DbResult<bool> {
+        let owned = id.to_string();
+        self.conn
+            .call(move |conn| {
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let is_dangling: bool = tx.query_row(
+                    "SELECT NOT EXISTS (SELECT 1 FROM image_tags WHERE image_id = ?1)
+                        AND NOT EXISTS (SELECT 1 FROM image_digest_names WHERE image_id = ?1)
+                        AND NOT EXISTS (SELECT 1 FROM build_cache WHERE parent = ?1)",
+                    [&owned],
+                    |r| r.get(0),
+                )?;
+                if is_dangling != dangling {
+                    return Ok(false);
+                }
+                delete_image_rows(&tx, &owned)?;
+                tx.commit()?;
+                Ok(true)
+            })
+            .await
+            .map_err(|e| refusal(e, || format!("image {}", id)))
+    }
+
     /// Remove the name `repository:tag` (whatever image has it).
     pub async fn delete_image_tag(&self, repository: &str, tag: &str) -> DbResult<()> {
         let (repository, tag) = (repository.to_string(), tag.to_string());
@@ -661,6 +689,33 @@ mod tests {
             key.file_stem(),
             velarx_types::LayerKey::Toc(sha256).file_stem()
         );
+    }
+
+    /// A removal that selects the dangling images (or the others) removes
+    /// only an image that is still one: a name or an image built on it, given
+    /// or taken after it was read, changes the answer.
+    #[tokio::test]
+    async fn an_image_is_deleted_only_if_it_is_still_dangling_or_not() {
+        let db = Database::open_in_memory().await.unwrap();
+        for id in ["abc123", "abd456"] {
+            db.insert_image(&image(id)).await.unwrap();
+        }
+        let tag = ImageTag {
+            repository: "localhost/a".into(),
+            tag: "1".into(),
+            image_id: "abc123".into(),
+        };
+        db.insert_image_tag(&tag).await.unwrap();
+        // named: not dangling
+        assert!(!db.delete_image_if_dangling("abc123", true).await.unwrap());
+        // an image built on an unnamed one: not dangling
+        db.build_cache_put("abd456", "k", "abc123").await.unwrap();
+        assert!(!db.delete_image_if_dangling("abd456", true).await.unwrap());
+        db.delete_image_tag("localhost/a", "1").await.unwrap();
+        // untagged since it was read: not what `dangling=false` selects
+        assert!(!db.delete_image_if_dangling("abc123", false).await.unwrap());
+        assert!(db.delete_image_if_dangling("abc123", true).await.unwrap());
+        assert!(db.get_image("abc123").await.is_err());
     }
 
     /// The images an id begins are found by their id, or the hexadecimal part

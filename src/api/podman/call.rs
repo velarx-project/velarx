@@ -82,22 +82,13 @@ pub fn check_prune_until(filters: &Filters) -> ApiResult<()> {
     }
 }
 
-/// The filters an image prune takes (`label`, `label!`, `until`; Docker's
-/// `dangling` is read by the handler), as `key=value`; any other is
-/// an error, whether or not there is an image.
-pub fn image_prune_filters(filters: &Filters) -> ApiResult<Vec<String>> {
-    if let Some(k) = filters
-        .keys()
-        .find(|k| !matches!(*k, "label" | "label!" | "until" | "dangling"))
-    {
-        return Err(ApiError::bad_request(format!("invalid filter {k:?}")));
-    }
-    Ok(filters
+/// The filters as `key=value`, one for each value.
+pub fn filter_args(filters: &Filters) -> Vec<String> {
+    filters
         .0
         .iter()
-        .filter(|(k, _)| matches!(k.as_str(), "label" | "label!" | "until"))
         .flat_map(|(k, vs)| vs.iter().map(move |v| format!("{k}={v}")))
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]
@@ -127,19 +118,6 @@ mod tests {
         ] {
             assert_eq!(label_matches(&labels, spec), want, "{spec}");
         }
-    }
-
-    #[test]
-    fn an_image_prune_takes_its_filters_only() {
-        let f = |j: &str| Filters::parse(j).unwrap();
-        assert_eq!(
-            image_prune_filters(&f(
-                r#"{"label":["a=b"],"until":["1h"],"dangling":["false"]}"#
-            ))
-            .unwrap(),
-            ["label=a=b", "until=1h"]
-        );
-        assert!(image_prune_filters(&f(r#"{"bogus":["1"]}"#)).is_err());
     }
 
     /// A prune's filters that would select all or nothing are refused.
