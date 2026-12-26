@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "velarx-agent"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Runs an AI agent in a velarx sandbox, with its secrets and its network rules outside"
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# A client of the command line of velarx, outside of the engine: it links an
+# HTTP client, which the engine does not.
+[lib]
+name = "velarx_agent"
+path = "src/lib.rs"
+doctest = false
+
+[dependencies]
+velarx-base = { path = "../base" }
+velarx-sys = { path = "../sys" }
+hex.workspace = true
+http-body-util = "0.1"
+hyper = { workspace = true, features = ["client", "http1", "server"] }
+hyper-tls = "0.6"
+hyper-util = { workspace = true, features = ["client-legacy", "http1"] }
+openssl.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "process"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+toml.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

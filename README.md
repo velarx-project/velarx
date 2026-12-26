@@ -110,6 +110,7 @@ Velarx is split into small binaries that talk over typed Varlink interfaces
 | `velarx-cri` | Kubernetes CRI gRPC server (with NRI support) |
 | `velarx-kube` | Confined frontend for `play`, `down`, `generate`, and `apply` of Kubernetes YAML, and `peers` for giving the nodes of a cluster to the services listed in `[kube] peers` (`velarx-p2p`) as peers, and `certificate` for keeping the certificate of a node one that a signer of the cluster gave |
 | `velarx-quadlet` | Quadlet generator and unit manager |
+| `velarx-agent` | Runs an AI agent in a sandbox with its secrets and network rules outside ([docs/AGENT.md](docs/AGENT.md)); `velarx-agent-relay` is its part inside the sandbox |
 | `velarx-p2p` | Optional libp2p/QUIC peer-to-peer content source and overlay network driver |
 
 The Varlink sockets Velarx binds (the engine's, each monitor's
@@ -169,6 +170,7 @@ Velarx reads only its own configuration in `/etc/velarx` (system) or
 
 ## Documentation
 
+* [docs/AGENT.md](docs/AGENT.md): agents in a sandbox: the policy, the receipt, the limits
 * [docs/STORAGE.md](docs/STORAGE.md): storage architecture, EROFS, fs-verity, and lazy pulls
 * [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md): trust boundaries, confinement, and peer-to-peer security
 * [docs/SIGNING.md](docs/SIGNING.md): sigstore and GPG image signing and verification

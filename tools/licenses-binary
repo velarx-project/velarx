@@ -50,6 +50,8 @@ PACKAGES = {
     "velarx-api": ["-p", "velarx-api-bin"],
     "velarx-p2p": ["-p", "velarx-p2p-bin"],
     "velarx-cri": ["-p", "velarx-cri-bin"],
+    "velarx-agent": ["-p", "velarx-agent-bin"],
+    "velarx-agent-relay": ["-p", "velarx-agent-relay"],
 }
 FILE = re.compile(
     r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE|COPYRIGHT|PATENTS)([-_.].*)?$", re.I

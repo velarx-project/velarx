@@ -1,0 +1,53 @@
+.\" SPDX-License-Identifier: Apache-2.0
+.TH VELARX-AGENT 1 "" "velarx" "Velarx"
+.SH NAME
+velarx\-agent \- run an AI agent in a velarx sandbox
+.SH SYNOPSIS
+.B velarx\-agent run
+.RB [ \-\-root
+.IR DIR ]
+.RB [ \-\-runroot
+.IR DIR ]
+.I POLICY
+.B \-\-
+.IR COMMAND ...
+.br
+.B velarx\-agent verify
+.I RECEIPT
+.SH DESCRIPTION
+.B velarx\-agent run
+starts a rootless container with no network and none of the secrets of the policy,
+and runs
+.I COMMAND
+in it.  It can read all that is in its workspace: keep no secret there.  Its only
+way out is a process on the host, the broker, which lets the
+calls of the
+.I POLICY
+through, adds the secrets to them and records each one.  The broker is a unit
+of the user's service manager, shared by all runs; the first one starts it,
+and it leaves when there are none.  The run ends with a signed receipt of the
+calls and of the files that changed, and with the exit code of
+.IR COMMAND ,
+or 125 when the run failed.
+.PP
+.B velarx\-agent verify
+checks the signature of a receipt with the key of this user and prints it.
+.PP
+The policy, a TOML file, is described in docs/AGENT.md of the sources.
+.SH OPTIONS
+.TP
+.BI \-\-root " DIR"
+The store of
+.BR velarx (1).
+.TP
+.BI \-\-runroot " DIR"
+Its state.
+.SH FILES
+.TP
+.I ~/.local/state/velarx\-agent
+The receipts.
+.TP
+.I ~/.config/velarx\-agent/key.pem
+The key that signs them, made at the first run.
+.SH SEE ALSO
+.BR velarx (1)

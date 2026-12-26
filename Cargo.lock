@@ -4675,6 +4675,43 @@ name = "velarx-addr-core"
 version = "0.1.0"
 
 [[package]]
+name = "velarx-agent"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-tls",
+ "hyper-util",
+ "openssl",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "toml",
+ "velarx-base",
+ "velarx-sys",
+]
+
+[[package]]
+name = "velarx-agent-bin"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "velarx-agent",
+]
+
+[[package]]
+name = "velarx-agent-relay"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "tokio",
+]
+
+[[package]]
 name = "velarx-answer-core"
 version = "0.1.0"
 

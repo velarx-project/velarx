@@ -57,7 +57,9 @@
 # a peer-to-peer stack and QUIC; `cargo build` does not build it), velarx-cri (the packages
 # crates/cri and crates/cri/bin, the Kubernetes CRI frontend: gRPC, needs protoc to build) and
 # velarx-api (the packages crates/api and crates/api/bin: the REST API, a
-# frontend that calls the engine over varlink and links no engine code).
+# frontend that calls the engine over varlink and links no engine code),
+# velarx-agent and velarx-agent-relay (crates/agent: an agent in a sandbox;
+# they run the command line and link no engine code).
 #
 # install puts the binaries in $(BINDIR), the units of the system and of
 # the users' managers in $(SYSTEMDDIR)/{system,user} (with their ExecStart
@@ -134,7 +136,7 @@ P2P_LOCK ?= /var/tmp/p2p-rig.lock
 export P2P_LOCK
 LEAN ?=
 # every binary the bats files may run, copied to E2E_BINDIR when built
-E2E_BINARIES = velarx velarx-client velarx-monitor velarx-registry velarx-dir velarx-kube velarx-quadlet velarx-api velarx-cri velarx-p2p store-conformance store-conformance
+E2E_BINARIES = velarx velarx-client velarx-monitor velarx-registry velarx-dir velarx-kube velarx-quadlet velarx-api velarx-cri velarx-p2p velarx-agent velarx-agent-relay store-conformance store-conformance
 SUDO ?= $(if $(filter 0,$(shell id -u)),,sudo)
 FUZZ ?=
 FUZZ_TIME ?= 60
@@ -155,14 +157,16 @@ P2P ?= $(if $(wildcard $(TARGETDIR)/velarx-p2p),yes,)
 CRI ?= $(if $(wildcard $(TARGETDIR)/velarx-cri),yes,)
 # velarx-api and its units when it was built.
 API ?= $(if $(wildcard $(TARGETDIR)/velarx-api),yes,)
-BINARIES = velarx velarx-registry velarx-dir velarx-kube velarx-quadlet velarx-client velarx-monitor $(if $(P2P),velarx-p2p,) $(if $(CRI),velarx-cri,) $(if $(API),velarx-api,)
+# velarx-agent when it was built, with the static relay (build-agent copies it).
+AGENT ?= $(if $(wildcard $(TARGETDIR)/velarx-agent),$(shell cmp -s $(MUSL_RELAY) $(TARGETDIR)/velarx-agent-relay && echo yes),)
+BINARIES = velarx velarx-registry velarx-dir velarx-kube velarx-quadlet velarx-client velarx-monitor $(if $(P2P),velarx-p2p,) $(if $(CRI),velarx-cri,) $(if $(API),velarx-api,) $(if $(AGENT),velarx-agent velarx-agent-relay,)
 # The Quadlet generators: links to velarx-quadlet.
 GENERATORS = system user
 SYSTEM_UNITS = $(filter-out $(if $(P2P),,velarx-p2p.service velarx-p2p-overlay.service) $(if $(API),,velarx-api.service velarx-api.socket) $(if $(CRI),,velarx-cri.service velarx-cri.socket),$(sort $(notdir $(wildcard systemd/system/*.service systemd/system/*.socket systemd/system/*.timer))))
 USER_UNITS = $(filter-out $(if $(P2P),,velarx-p2p.service) $(if $(API),,velarx-api.service velarx-api.socket) $(if $(CRI),,velarx-cri.service velarx-cri.socket),$(sort $(notdir $(wildcard systemd/user/*.service systemd/user/*.socket systemd/user/*.timer))))
 
 .DEFAULT_GOAL := all
-.PHONY: all help reuse licenses-binary issue-refs features-check patches-check deps-check docs-check docs-commands rustdoc-check build build-debug build-default build-engine build-shared build-registry build-kube build-quadlet build-client build-p2p \
+.PHONY: all help reuse licenses-binary issue-refs features-check patches-check deps-check docs-check docs-commands rustdoc-check build build-debug build-default build-engine build-shared build-registry build-kube build-quadlet build-client build-agent build-p2p \
 	build-api build-cri build-pkg man \
 	fmt fmt-check clippy check install install-files uninstall list \
 	test test-diff test-unit test-full test-full-cargo test-lean test-leaks test-slow test-lint test-pkg test-p2p test-api test-cri cri-tests cri-e2e critest-root cri-kubelet test-workspace test-all \
@@ -210,7 +214,7 @@ unsetup-env: ## remove .velarx-dev.mk written by setup-env
 
 # ---- build ----
 
-build: build-shared build-registry build-kube build-client build-p2p build-api build-cri ## all binaries (velarx, monitor, client, p2p, api, cri)
+build: build-shared build-registry build-kube build-client build-p2p build-api build-cri build-agent ## all binaries (velarx, monitor, client, p2p, api, cri, agent)
 
 # The binaries whose packages resolve the features of every crate alike, in
 # one cargo build: the crates they share are compiled once, and none of them
@@ -261,6 +265,16 @@ build-cri: ## velarx-cri, the Kubernetes CRI frontend (skipped without protoc)
 	@if command -v protoc > /dev/null; then $(BUILD) -p velarx-cri-bin; \
 	else echo "protoc is missing: velarx-cri is not built"; fi
 
+# The relay runs in the sandbox, in any image: it is static.  (rustc's name of
+# the machine is not always that of uname; an install may have no rustc.)
+MUSL = $(or $(shell rustc -vV 2>/dev/null | sed -n 's/^host: \([^-]*\)-[^-]*-linux-\(gnu\|musl\)/\1-unknown-linux-musl/p'),$(shell uname -m)-unknown-linux-musl)
+MUSL_RELAY = $(TARGETBASE)/$(MUSL)/$(notdir $(TARGETDIR))/velarx-agent-relay
+build-agent: ## velarx-agent, agents in a sandbox (skipped without the musl target of rustc)
+	@if ls "$$(rustc --print target-libdir --target $(MUSL))"/libstd-*.rlib > /dev/null 2>&1; then \
+		$(BUILD) -p velarx-agent-bin && $(BUILD) -p velarx-agent-relay --target $(MUSL) && \
+		cp -p $(MUSL_RELAY) $(TARGETDIR)/; \
+	else echo "rustup target add $(MUSL) is needed: velarx-agent is not built"; fi
+
 build-pkg: ## one package: make build-pkg PKG=velarx-core
 	@test -n "$(PKG)" || { echo "usage: make build-pkg PKG=<package>" >&2; exit 2; }
 	$(BUILD) -p $(PKG)
@@ -271,7 +285,7 @@ build-pkg: ## one package: make build-pkg PKG=velarx-core
 # command line itself and the thin client in section 1;
 # crates/p2p/examples/generate-man-p2p.rs: the service of the peers in
 # section 8) go to $(GENMANDIR);
-# man/ holds the hand-written ones (velarx-kube(1), velarx-registry(1), velarx-dir(1), velarx-quadlet(1), velarx-monitor(8), velarx-api(8),
+# man/ holds the hand-written ones (velarx-kube(1), velarx-registry(1), velarx-dir(1), velarx-quadlet(1), velarx-agent(1), velarx-monitor(8), velarx-api(8),
 # velarx.conf(5)).  The completions come from the built `velarx` itself
 # (`velarx completion SHELL`, clap_complete): they need PROFILE's build of
 # it ($(TARGETDIR)/velarx), which `make install` has built already.  A
@@ -280,7 +294,7 @@ build-pkg: ## one package: make build-pkg PKG=velarx-core
 man: ## write the man pages of share/man and man/ and the completions (never in git)
 	$(CARGO) run $(CARGOFLAGS) -p velarx --no-default-features --example generate-man -- $(GENMANDIR)
 	$(if $(P2P),$(CARGO) run $(CARGOFLAGS) -p velarx-p2p --example generate-man-p2p -- $(GENMANDIR))
-	$(INSTALL) -m 0644 man/velarx-kube.1 man/velarx-quadlet.1 man/velarx-registry.1 man/velarx-dir.1 man/velarx-monitor.8 man/velarx-api.8 man/velarx.conf.5 $(GENMANDIR)/
+	$(INSTALL) -m 0644 man/velarx-kube.1 man/velarx-quadlet.1 man/velarx-registry.1 man/velarx-dir.1 $(if $(AGENT),man/velarx-agent.1) man/velarx-monitor.8 man/velarx-api.8 man/velarx.conf.5 $(GENMANDIR)/
 	$(if $(wildcard $(TARGETDIR)/velarx),,\
 		$(error make man needs $(TARGETDIR)/velarx (make build-engine or make install) for the completions))
 	for s in $(COMPLETIONS); do \
@@ -394,11 +408,13 @@ test: ## quick tier, once per series: fmt-check, clippy, check-fuzzing, debug bu
 	$(MAKE) e2e-man VELARX_BINDIR=$(E2E_BINDIR)
 	$(CARGO) test --no-run $(CARGOFLAGS)
 	$(CARGO) test -p velarx-api --no-run $(CARGOFLAGS)
+	$(CARGO) test -p velarx-agent --no-run $(CARGOFLAGS)
 	$(MAKE) -O -j2 test-unit e2e-rootless VELARX_BINDIR=$(E2E_BINDIR)
 
-test-unit: ## the unit tests and the integration binary (cargo test of the default members) and velarx-api's (TESTARGS=filter)
+test-unit: ## the unit tests and the integration binary (cargo test of the default members), velarx-api's and velarx-agent's (TESTARGS=filter)
 	$(OPEN_FILES) $(CARGO) test $(CARGOFLAGS) $(TESTARGS)
 	$(CARGO) test -p velarx-api $(CARGOFLAGS) $(TESTARGS)
+	$(CARGO) test -p velarx-agent $(CARGOFLAGS) $(TESTARGS)
 
 # Phases: the lint tools (no build); clippy, check and one build (the
 # binaries, the examples some bats files run, the test executables); then

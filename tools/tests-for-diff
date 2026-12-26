@@ -78,6 +78,7 @@ AREAS=(
     "crates/digest-core/:images layer-digests sha512-* verity-* lazy-*"
     "crates/manifest-core/:images fetcher-* sha512-* many-layers artifact"
     "crates/tarsplit-header/:images layer-digests"
+    "crates/agent/:agent"
     "systemd/:unit units quadlet engine engine-api reboot"
     "tools/tests-for-diff:test-diff"
     "Makefile:test-diff"

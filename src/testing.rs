@@ -320,7 +320,12 @@ mod tests {
 
     /// The lines that may hold them: interoperability with other tools or
     /// systems (file, text of the line, why).
-    const ALLOWED: [(&str, &str, &str); 9] = [
+    const ALLOWED: [(&str, &str, &str); 10] = [
+        (
+            "crates/agent/src/broker.rs",
+            "client::legacy",
+            "the module of the HTTP client of hyper-util, its only one",
+        ),
         (
             "src/cli/layout.rs",
             "\"migrate\"",

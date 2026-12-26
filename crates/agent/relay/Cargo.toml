@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "velarx-agent-relay"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Runs in the sandbox of an agent: TCP to the socket of the broker"
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Built static (`make build-agent`): it runs in any image.
+[[bin]]
+name = "velarx-agent-relay"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+rustix = { workspace = true, features = ["process"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "signal"] }
+
+[lints]
+workspace = true
