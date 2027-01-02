@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # The checks of a pull request that a hosted runner can run: the lint tools
-# of `make ci`, clippy, the debug build and the unit tests (CONTRIBUTING.md,
-# "The checks before a pull request").  The bats files and `make test-full`
-# need root, fs-verity and a prepared host, and stay with the contributor.
+# of `make ci`, clippy, the debug build, the unit tests and the end to end
+# (bats) files (CONTRIBUTING.md, "The checks before a pull request").
 # The Lean proofs (lean.yml) run when what they prove changes.  Every check
 # of a pull request is a job of this workflow, and total-success gathers
 # their results: it is the one check to require.
@@ -175,6 +174,212 @@ jobs:
           path: /home/runner/vm-target.tar
           key: ${{ steps.deps.outputs.cache-primary-key }}
 
+  # the bats files (tests/e2e), in a VM like the one of the test job: one
+  # job of the rootless and the peer-to-peer files, one of the root files.
+  # They are a job each, as the root files change the host (bridges, units,
+  # modules) and the two kinds take about as long
+  e2e:
+    name: e2e-${{ matrix.kind }}
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [rootless, root]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: lima-vm/lima-actions/setup@55627e31b78637bf254a8b2a14da8ea7d12564e5 # v1.1.0
+      - run: >-
+          limactl start --plain --name=default --cpus=4 --memory=12
+          template:fedora-45
+      # the packages of the build, then what the headers of the bats files
+      # ask for: a file skips the tests of a tool that is missing
+      - name: The packages of the build and of the bats files
+        run: |
+          lima sudo dnf -y -q install gcc make python3 pkgconf-pkg-config \
+            libzstd-devel sqlite-devel openssl-devel protobuf-compiler git-core \
+            crun passt rustup \
+            bats bc skopeo docker-distribution openssl curl podman \
+            podman-remote runc crun-krun catatonit busybox gnupg2 \
+            docker-cli docker-buildx cri-tools1.37 containernetworking-plugins \
+            criu fsverity-utils e2fsprogs xfsprogs attr zstd sqlite strace \
+            python3-pyyaml file ShellCheck nfs-utils nftables iproute \
+            iproute-tc keyutils openssh-clients util-linux shadow-utils fuse3 \
+            libselinux-utils policycoreutils device-mapper
+          # the image has older crun and pasta than the tests need
+          lima sudo dnf -y -q upgrade --refresh crun passt
+      - name: The guest
+        run: |
+          lima uname -r
+          lima sestatus
+          lima pasta --version
+          lima crun --version
+          lima podman --version
+          lima crictl --version
+      # CONTRIBUTING.md, "End to end tests"
+      - name: The guest prepared for the tests
+        run: |
+          lima bash <<'EOF'
+          {
+            set -e
+            sudo modprobe -a fuse bfq null_blk dm-log-writes
+            user=$(id -un)
+            # sub ids of the user, and of containers (root's --userns auto)
+            grep -q "^$user:" /etc/subuid ||
+              sudo usermod --add-subuids 524288-589823 \
+                --add-subgids 524288-589823 "$user"
+            for f in /etc/subuid /etc/subgid; do
+              grep -q '^containers:' "$f" ||
+                echo containers:2147483647:2147483648 | sudo tee -a "$f"
+            done
+            # the user manager that the rootless units and scopes are of
+            sudo loginctl enable-linger "$user"
+            # The root file system of the image is btrfs, where every file can
+            # have fs-verity: the work directories are on xfs, which has none,
+            # and the rootless fs-verity tests get an ext4 that has it.  Both
+            # with the label of /var/tmp, without which pasta may not use them.
+            mk() { # image size mountpoint mkfs...
+              local img=$1 size=$2 dir=$3
+              shift 3
+              sudo truncate -s "$size" "$img"
+              sudo "$@" -q "$img"
+              sudo mkdir -p "$dir"
+              sudo mount -o loop "$img" "$dir"
+              sudo chcon --reference=/var/tmp "$dir"
+            }
+            mk /var/tmp/e2e.img 30G /var/tmp/e2e mkfs.xfs
+            mk /var/tmp/verity.img 8G /var/tmp/verity mkfs.ext4 -O verity
+            sudo chown "$user:" /var/tmp/verity
+            # for nfs-stores.bats
+            sudo systemctl start nfs-server
+          }
+          EOF
+      # not to the home directory, which the tests of other users cannot
+      # reach
+      - run: limactl cp -r . default:/var/tmp/velarx
+      - name: The toolchain of rust-toolchain.toml
+        run: |
+          lima rustup-init -y -q --default-toolchain none
+          lima bash -lc 'cd /var/tmp/velarx && rustup toolchain install'
+      # as in the test job, with a cache of its own: this build compiles
+      # other features
+      - id: deps
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/runner/vm-target.tar
+          key: vm-e2e-target-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'vendor/**', '.github/workflows/ci.yml') }}
+      - name: The cached dependencies into the guest
+        if: ${{ steps.deps.outputs.cache-hit == 'true' }}
+        run: |
+          lima tar -C /var/tmp/velarx -xf - < ~/vm-target.tar
+          rm ~/vm-target.tar
+      # what `make test-full` builds for the bats files, and their copy of
+      # the binaries (with the integration binary of merged-tree.bats)
+      - name: The build
+        id: build
+        run: |
+          lima bash -l <<'EOF'
+          {
+            set -e
+            cd /var/tmp/velarx
+            cargo fetch --locked
+            make build-debug CARGOFLAGS=--locked
+            cargo build --locked --workspace --examples
+            cargo build --locked -p velarx-store-conformance
+            make e2e-bin E2E_TEST_SCOPE=--workspace CARGOFLAGS=--locked
+            make e2e-man VELARX_BINDIR="$PWD/target/e2e-bin" CARGOFLAGS=--locked
+          }
+          EOF
+      # the alpine image through Google's mirror of Docker Hub, which rate
+      # limits the hosted runners (the same digest)
+      - name: The registries of the tests
+        run: |
+          lima bash -l <<'EOF'
+          {
+            set -e
+            cd /var/tmp/velarx
+            VELARX_BINDIR=$PWD/target/e2e-bin \
+            VELARX_TEST_ALPINE=mirror.gcr.io/library/alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f \
+              tools/test-registries start
+            sudo tools/test-nfs start
+          }
+          EOF
+      # in a scope of the user's manager, not in the scope of the ssh
+      # session, where the containers would get no cgroup
+      - name: The rootless bats files
+        if: ${{ matrix.kind == 'rootless' }}
+        run: |
+          lima bash -l <<'EOF'
+          {
+            set -e
+            cd /var/tmp/velarx
+            sudo chown "$(id -un):" /var/tmp/e2e
+            E2E_TMPDIR=/var/tmp/e2e E2E_LOGDIR=/var/tmp/e2e-logs/rootless \
+            VELARX_VERITY_DIR=/var/tmp/verity E2E_PODMAN=1 \
+            VELARX_NFS_DIR=/var/tmp/velarx-test-nfs/mnt/rw E2E_JOBS=6 \
+              systemd-run --user --scope --quiet -- \
+              make e2e-rootless VELARX_BINDIR="$PWD/target/e2e-bin"
+          }
+          EOF
+      - name: The peer-to-peer bats files
+        if: ${{ !cancelled() && matrix.kind == 'rootless' && steps.build.outcome == 'success' }}
+        run: |
+          lima bash -l <<'EOF'
+          {
+            set -e
+            cd /var/tmp/velarx
+            E2E_TMPDIR=/var/tmp/e2e E2E_LOGDIR=/var/tmp/e2e-logs/p2p \
+              systemd-run --user --scope --quiet -- \
+              make e2e-p2p VELARX_BINDIR="$PWD/target/e2e-bin"
+          }
+          EOF
+      # the sample plugins of cri-nri.bats; VELARX_E2E_HOST_CHANGES as the
+      # VM is thrown away
+      - name: The root bats files
+        if: ${{ matrix.kind == 'root' }}
+        run: |
+          lima bash -l <<'EOF'
+          {
+            set -e
+            cd /var/tmp/velarx
+            sudo tests/cri/nri-plugins.sh /var/tmp/nri-cache /var/tmp/nri-plugins
+            E2E_TMPDIR=/var/tmp/e2e E2E_LOGDIR=/var/tmp/e2e-logs/root E2E_JOBS=4 \
+              make e2e-root VELARX_BINDIR="$PWD/target/e2e-bin" \
+              SUDO="sudo systemd-run --scope --quiet env E2E_PODMAN=1 \
+              VELARX_E2E_HOST_CHANGES=1 NRI_PLUGINS=/var/tmp/nri-plugins \
+              VELARX_CNI_PLUGINS=/usr/libexec/cni \
+              VELARX_NFS_DIR=/var/tmp/velarx-test-nfs/mnt/rw"
+          }
+          EOF
+      # run-all.sh prints the first failed lines only
+      - name: The logs of the failed files
+        if: ${{ failure() }}
+        run: |
+          lima bash <<'EOF'
+          {
+            for f in /var/tmp/e2e-logs/*/*.log; do
+              grep -q '^not ok' "$f" || continue
+              echo "::group::$f"
+              tail -n 300 "$f"
+              echo "::endgroup::"
+            done
+          }
+          EOF
+      # after the tests, whether they passed or not: cargo clean takes the
+      # binaries away
+      - name: The dependencies out of the guest
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.kind == 'rootless' && github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true' }}
+        run: |
+          lima bash -lc 'cd /var/tmp/velarx && rm -rf target/e2e-bin && cargo clean --workspace'
+          lima tar -C /var/tmp/velarx -cf - target > ~/vm-target.tar
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.kind == 'rootless' && github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/runner/vm-target.tar
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
   # whether what the Lean proofs prove, or what proves it, has changed
   lean-changes:
     runs-on: ubuntu-24.04
@@ -270,7 +475,7 @@ jobs:
   total-success:
     name: total-success
     if: ${{ always() }}
-    needs: [lint, clippy, rustdoc, test, lean-changes, lean, zizmor, deny, dco, actionlint]
+    needs: [lint, clippy, rustdoc, test, e2e, lean-changes, lean, zizmor, deny, dco, actionlint]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

@@ -127,8 +127,9 @@ tree that is sent, and not again for what did not change:
 ## The checks before a pull request
 
 The CI of a pull request (`.github/workflows/ci.yml`) runs the lint tools,
-the DCO check, the lint of the workflows, clippy, the debug build and the
-unit tests, not the end to end tier; run these yourself before you push
+the DCO check, the lint of the workflows, clippy, the debug build, the unit
+tests and the end to end tier (the `e2e` jobs: the rootless and the p2p bats
+files, and the root ones, in a Fedora VM); run these yourself before you push
 all the same.  The check to require is `total-success`, which gathers the
 result of every job:
 
